@@ -1,3 +1,13 @@
+locals {
+  deployment_mode         = lower(var.deployment_mode)
+  is_cpu_mode             = local.deployment_mode == "cpu"
+  inference_instance_type = var.instance_type != "" ? var.instance_type : (local.is_cpu_mode ? "r5.2xlarge" : "g4dn.xlarge")
+  inference_ami_id        = local.is_cpu_mode ? data.aws_ami.ubuntu.id : data.aws_ami.deep_learning.id
+  root_volume_size_gb     = local.is_cpu_mode ? 80 : 150
+  endpoint_path           = local.is_cpu_mode ? "/predict" : "/v1/chat/completions"
+  node_display_name       = local.is_cpu_mode ? "AI-CPU-Benchmark-Node" : "AI-Inference-Node"
+}
+
 data "aws_availability_zones" "available" {
   state = "available"
 }
@@ -46,6 +56,7 @@ resource "aws_nat_gateway" "nat" {
 
 resource "aws_route_table" "public_rt" {
   vpc_id = aws_vpc.ai_vpc.id
+
   route {
     cidr_block = "0.0.0.0/0"
     gateway_id = aws_internet_gateway.igw.id
@@ -60,6 +71,7 @@ resource "aws_route_table_association" "public_assoc" {
 
 resource "aws_route_table" "private_rt" {
   vpc_id = aws_vpc.ai_vpc.id
+
   route {
     cidr_block     = "0.0.0.0/0"
     nat_gateway_id = aws_nat_gateway.nat.id
@@ -102,8 +114,9 @@ resource "aws_security_group" "bastion_sg" {
     from_port   = 22
     to_port     = 22
     protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"] 
+    cidr_blocks = ["0.0.0.0/0"]
   }
+
   egress {
     from_port   = 0
     to_port     = 0
@@ -152,10 +165,12 @@ resource "random_id" "id" {
 data "aws_ami" "ubuntu" {
   most_recent = true
   owners      = ["099720109477"] # Canonical
+
   filter {
     name   = "name"
     values = ["ubuntu/images/hvm-ssd/ubuntu-jammy-22.04-amd64-server-*"]
   }
+
   filter {
     name   = "virtualization-type"
     values = ["hvm"]
@@ -172,10 +187,11 @@ resource "aws_instance" "bastion" {
   tags = { Name = "AI-Bastion-Host" }
 }
 
-# 5. GPU Instance
+# 5. Inference / Benchmark Instance
 data "aws_ami" "deep_learning" {
   most_recent = true
   owners      = ["amazon"]
+
   filter {
     name   = "name"
     values = ["Deep Learning Base OSS Nvidia Driver GPU AMI (Ubuntu 22.04)*"]
@@ -205,24 +221,30 @@ resource "aws_iam_instance_profile" "ai_profile" {
 }
 
 resource "aws_instance" "gpu_node" {
-  ami                    = data.aws_ami.deep_learning.id
-  instance_type          = "g4dn.xlarge" 
+  ami                    = local.inference_ami_id
+  instance_type          = local.inference_instance_type
   subnet_id              = aws_subnet.private[0].id
   vpc_security_group_ids = [aws_security_group.gpu_sg.id]
   key_name               = aws_key_pair.lab_key.key_name
   iam_instance_profile   = aws_iam_instance_profile.ai_profile.name
 
   root_block_device {
-    volume_size = 150 
+    volume_size = local.root_volume_size_gb
     volume_type = "gp3"
   }
 
-  user_data = templatefile("${path.module}/user_data.sh", {
-    hf_token = var.hf_token
-    model_id = var.model_id
-  })
+  user_data_base64 = base64gzip(templatefile("${path.module}/user_data.sh", {
+    deployment_mode     = local.deployment_mode
+    hf_token            = var.hf_token
+    model_id            = var.model_id
+    kaggle_api_token    = var.kaggle_api_token
+    kaggle_dataset      = var.kaggle_dataset
+    kaggle_dataset_file = var.kaggle_dataset_file
+    benchmark_py        = file("${path.module}/benchmark.py")
+    app_py              = file("${path.module}/app.py")
+  }))
 
-  tags = { Name = "AI-Inference-Node" }
+  tags = { Name = local.node_display_name }
 }
 
 # 6. Load Balancer

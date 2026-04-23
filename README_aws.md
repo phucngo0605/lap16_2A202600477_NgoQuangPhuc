@@ -79,6 +79,11 @@ Terraform là công cụ giúp chúng ta khởi tạo hạ tầng AWS hoàn toà
 - **Application Load Balancer (ALB)**: Mở cổng 80 (HTTP) để nhận API request và đẩy vào GPU node ở cổng 8000.
 
 ### Bước 3.1: Khởi tạo Terraform
+Tạo SSH key pair để Bastion Host và private node cùng sử dụng. Repo đã `.gitignore` sẵn file này:
+```bash
+ssh-keygen -t ed25519 -f terraform/lab-key -N ""
+```
+
 Di chuyển vào thư mục code Terraform:
 ```bash
 cd terraform
@@ -88,6 +93,7 @@ terraform init
 ### Bước 3.2: Cấu hình biến môi trường
 Thiết lập Token Hugging Face của bạn để Terraform truyền vào máy chủ EC2 khi khởi động:
 ```bash
+export TF_VAR_deployment_mode="gpu"
 export TF_VAR_hf_token="<DÁN_TOKEN_HUGGING_FACE_CỦA_BẠN_VÀO_ĐÂY>"
 ```
 
@@ -110,8 +116,9 @@ Outputs:
 
 alb_dns_name = "ai-inference-alb-xxxxxx.us-east-1.elb.amazonaws.com"
 bastion_public_ip = "100.x.x.x"
-endpoint_url = "http://ai-inference-alb-xxxxxx.us-east-1.elb.amazonaws.com/v1/completions"
-gpu_private_ip = "10.0.1x.x"
+deployment_mode = "gpu"
+endpoint_url = "http://ai-inference-alb-xxxxxx.us-east-1.elb.amazonaws.com/v1/chat/completions"
+inference_private_ip = "10.0.1x.x"
 ```
 
 **Quan trọng:** Mặc dù Terraform đã báo thành công, GPU Node vẫn đang ngầm tải Docker image (vLLM) và model weights (~vài GB) từ Hugging Face. **Bạn cần đợi thêm 5-10 phút** để model sẵn sàng.
@@ -159,115 +166,125 @@ Gõ `yes` khi được hỏi. Quá trình xóa sẽ mất khoảng 5 phút. Hãy
 
 ---
 
-## Phần 7: Phương án Dự phòng — CPU Instance với LightGBM (Khi không xin được Quota GPU)
+## Phần 7: Phương án Dự phòng — CPU Instance với LightGBM + Kaggle API Token
 
-> **Ghi chú (tiếng Việt):** Đây là phương án dành cho các bạn dùng tài khoản AWS mới hoặc Free Tier. Do các tài khoản mới bị hạn chế quota GPU nghiêm ngặt (mặc định = 0 vCPU cho dòng G/VT), yêu cầu tăng quota thường bị trì hoãn hoặc từ chối. Thay vì bỏ qua bài lab, bạn sẽ chuyển sang triển khai một **bài toán Machine Learning thực tế** (LightGBM — gradient boosting) trên một **instance CPU cao cấp**. Quy trình này vẫn đầy đủ: Terraform IaC → Cloud instance → Training → Inference → Billing check, chỉ khác là không cần GPU.
+> **Ghi chú (tiếng Việt):** Repo này đã được bổ sung sẵn chế độ `cpu`, nên bạn **không cần sửa tay `main.tf` nữa**. Chỉ cần đặt `TF_VAR_deployment_mode=cpu`, truyền token Kaggle qua `TF_VAR_kaggle_api_token`, rồi `terraform apply`. Private node sẽ tự động cài môi trường Python, tải dataset từ Kaggle, train LightGBM, ghi `benchmark_result.json`, và mở API ở cổng `8000` phía sau ALB.
 
-### 7.1: Thay đổi instance type trong Terraform
+### 7.1: Chuẩn bị Kaggle API Token
 
-Mở file `terraform/main.tf` và tìm dòng khai báo GPU Node (khoảng dòng 209):
-
-```hcl
-# Trước (GPU):
-instance_type = "g4dn.xlarge"
-
-# Sau (CPU cao cấp — 8 vCPU, 32 GB RAM):
-instance_type = "r5.2xlarge"
-```
-
-> **Tại sao `r5.2xlarge`?** Instance này có 8 vCPU và 32 GB RAM, không yêu cầu quota đặc biệt, đủ mạnh để chạy gradient boosting với dataset hàng trăm nghìn dòng và không cần Deep Learning AMI. Chi phí ~$0.504/giờ tại us-east-1 — tương đương `g4dn.xlarge` (~$0.526/giờ).
-
-Ngoài ra, cập nhật AMI trong cùng resource sang Amazon Linux 2023 thông thường (không cần Deep Learning AMI):
+Kaggle hiện hỗ trợ **API token dạng mới**. Tại trang **Settings** -> **API**, bấm **Generate New Token** và copy chuỗi token hiển thị trong UI. Ở local, bạn truyền token đó cho Terraform bằng `TF_VAR_kaggle_api_token`; bên trong EC2 bootstrap script sẽ map nó sang `KAGGLE_API_TOKEN` và dùng `kagglehub`, nên không cần tạo `kaggle.json`.
 
 ```bash
-# Lấy AMI ID của Amazon Linux 2023 tại us-east-1
-aws ec2 describe-images \
-  --region us-east-1 \
-  --owners amazon \
-  --filters "Name=name,Values=al2023-ami-*-x86_64" \
-            "Name=state,Values=available" \
-  --query "sort_by(Images, &CreationDate)[-1].ImageId" \
-  --output text
+export TF_VAR_deployment_mode="cpu"
+export TF_VAR_instance_type="r5.2xlarge"
+export TF_VAR_hf_token=""
+export TF_VAR_kaggle_api_token="<DAN_KAGGLE_API_TOKEN_CUA_BAN>"
+export TF_VAR_kaggle_dataset="mlg-ulb/creditcardfraud"
+export TF_VAR_kaggle_dataset_file="creditcard.csv"
 ```
 
-Sau đó thay giá trị AMI trong `main.tf` GPU Node block bằng AMI ID vừa lấy được.
+> **Tại sao `r5.2xlarge`?** Instance này có 8 vCPU và 64 GiB RAM, không yêu cầu quota GPU đặc biệt, đủ mạnh để train LightGBM trên bộ dữ liệu fraud detection và phục vụ API inference. Chi phí xấp xỉ ~$0.504/giờ tại `us-east-1`.
 
-### 7.2: Triển khai hạ tầng
+### 7.2: Triển khai hạ tầng CPU
 
 ```bash
 cd terraform
-export TF_VAR_hf_token="dummy"   # Không cần HF token khi chạy LGBM
+terraform init
 terraform apply
 ```
 
-Gõ `yes` khi được hỏi. Quá trình tạo hạ tầng (NAT Gateway, ALB) mất khoảng **10–15 phút** như bình thường.
+Gõ `yes` khi được hỏi. Quá trình tạo mạng, NAT Gateway, Bastion Host, CPU node và ALB vẫn mất khoảng **10–15 phút**. Sau đó private node còn cần thêm khoảng **5–8 phút** để:
 
-### 7.3: Kết nối vào CPU Instance
+1. Cài `lightgbm`, `scikit-learn`, `fastapi`, `kagglehub`
+2. Tải dataset `mlg-ulb/creditcardfraud`
+3. Train model
+4. Khởi động API CPU trên port `8000`
 
-Từ Terraform outputs, lấy `bastion_public_ip` và `gpu_private_ip` (bây giờ là CPU node):
+### 7.3: Các output quan trọng trong chế độ CPU
 
-```bash
-# SSH vào Bastion Host
-ssh -i <KEY_FILE>.pem ec2-user@<BASTION_PUBLIC_IP>
+Khi `terraform apply` hoàn tất, bạn sẽ thấy output gần giống như sau:
 
-# Từ Bastion, SSH vào CPU Node
-ssh ec2-user@<CPU_PRIVATE_IP>
+```text
+Outputs:
+
+alb_dns_name = "ai-inference-alb-xxxxxx.us-east-1.elb.amazonaws.com"
+bastion_public_ip = "100.x.x.x"
+deployment_mode = "cpu"
+endpoint_url = "http://ai-inference-alb-xxxxxx.us-east-1.elb.amazonaws.com/predict"
+example_url = "http://ai-inference-alb-xxxxxx.us-east-1.elb.amazonaws.com/example"
+health_url = "http://ai-inference-alb-xxxxxx.us-east-1.elb.amazonaws.com/health"
+metrics_url = "http://ai-inference-alb-xxxxxx.us-east-1.elb.amazonaws.com/metrics"
+inference_private_ip = "10.0.1x.x"
 ```
 
-### 7.4: Cài đặt môi trường ML
+### 7.4: Kiểm tra API CPU qua ALB
 
-Trên CPU Node, chạy các lệnh sau:
-
-```bash
-# Cập nhật hệ thống và cài Python packages
-sudo dnf update -y
-sudo dnf install -y python3 python3-pip
-
-pip3 install --upgrade pip
-pip3 install lightgbm scikit-learn pandas numpy kaggle
-
-# Tạo thư mục làm việc
-mkdir -p ~/ml-benchmark && cd ~/ml-benchmark
-```
-
-### 7.5: Tải Dataset từ Kaggle
-
-Chúng ta sẽ dùng **Credit Card Fraud Detection** — bộ dữ liệu chuẩn cho benchmark ML với 284,807 giao dịch thực.
-
-**Lấy Kaggle API Key:**
-1. Đăng nhập [kaggle.com](https://www.kaggle.com) -> **Settings** -> **API** -> **Create New Token** -> tải về `kaggle.json`.
-2. Copy nội dung file vào máy EC2:
+Sau khi `health_url` trả về `200 OK`, bạn có thể test ngay mà không cần SSH vào máy:
 
 ```bash
-mkdir -p ~/.kaggle
-# Tạo file credentials (thay YOUR_USERNAME và YOUR_KEY):
-cat > ~/.kaggle/kaggle.json << 'EOF'
-{"username": "YOUR_KAGGLE_USERNAME", "key": "YOUR_KAGGLE_API_KEY"}
-EOF
-chmod 600 ~/.kaggle/kaggle.json
+# 1. Kiểm tra service sống
+curl http://<ALB_DNS_NAME>/health
 
-# Tải dataset
-kaggle datasets download -d mlg-ulb/creditcardfraud --unzip -p ~/ml-benchmark/
+# 2. Xem toàn bộ benchmark metrics
+curl http://<ALB_DNS_NAME>/metrics
+
+# 3. Lấy payload mẫu đã được tạo từ tập test
+curl http://<ALB_DNS_NAME>/example -o sample_request.json
+
+# 4. Gọi inference
+curl -X POST http://<ALB_DNS_NAME>/predict \
+  -H "Content-Type: application/json" \
+  --data @sample_request.json
 ```
 
-### 7.6: Kết quả Benchmark trên `r5.2xlarge`
+API `/predict` sẽ trả về xác suất gian lận (`probability`) và nhãn nhị phân (`label`) cho từng record.
 
-| Metric | Kết quả |
+### 7.5: Kiểm tra file benchmark và log trên private node
+
+Nếu cần SSH để debug hoặc chụp thêm bằng chứng nộp bài, dùng cùng key đã tạo ở Bước 3.1. Với AMI Ubuntu, username là `ubuntu`:
+
+```bash
+# Vào private node qua Bastion bằng ProxyJump
+ssh -i terraform/lab-key -J ubuntu@<BASTION_PUBLIC_IP> ubuntu@<INFERENCE_PRIVATE_IP>
+```
+
+Các file quan trọng trên CPU node:
+
+```text
+/opt/ml-benchmark/artifacts/benchmark_result.json
+/opt/ml-benchmark/artifacts/model_meta.json
+/opt/ml-benchmark/artifacts/sample_request.json
+/var/log/user-data.log
+```
+
+Lệnh hữu ích để xem trạng thái service:
+
+```bash
+sudo systemctl status ml-benchmark-api
+sudo journalctl -u ml-benchmark-api -f
+tail -f /var/log/user-data.log
+```
+
+### 7.6: Kết quả benchmark cần thu thập
+
+File `/opt/ml-benchmark/artifacts/benchmark_result.json` sẽ tự động chứa các chỉ số sau:
+
+| Metric | Ghi chú |
 |---|---|
-| Thời gian load data | |
-| Thời gian training | |
-| Best iteration | |
-| AUC-ROC | |
-| Accuracy | |
-| F1-Score | |
-| Precision | |
-| Recall | |
-| Inference latency (1 row) | |
-| Inference throughput (1000 rows) | |
+| `training.data_load_seconds` | Thời gian đọc CSV |
+| `training.train_seconds` | Thời gian train LightGBM |
+| `training.best_iteration` | Số vòng boosting tốt nhất |
+| `evaluation.auc_roc` | AUC-ROC |
+| `evaluation.accuracy` | Accuracy |
+| `evaluation.f1_score` | F1-score |
+| `evaluation.precision` | Precision |
+| `evaluation.recall` | Recall |
+| `inference.single_row_latency_ms` | Độ trễ dự đoán 1 dòng |
+| `inference.throughput_rows_per_sec` | Throughput batch |
 
-### 7.7: Kiểm tra Chi phí sau 1 giờ
+### 7.7: Kiểm tra chi phí sau 1 giờ
 
-Sau khi chạy benchmark xong, **đợi tổng cộng 1 giờ** kể từ lúc `terraform apply` hoàn tất rồi kiểm tra chi phí:
+Sau khi benchmark hoàn tất, **đợi tổng cộng 1 giờ** kể từ lúc `terraform apply` xong rồi kiểm tra chi phí:
 
 1. Vào [AWS Billing Console](https://console.aws.amazon.com/billing/) -> **Bills** hoặc **Cost Explorer**.
 2. Chọn ngày hôm nay để xem chi phí hiện tại.
@@ -283,18 +300,18 @@ Sau khi chạy benchmark xong, **đợi tổng cộng 1 giờ** kể từ lúc `
 | ALB | Application Load Balancer | ~$0.008 |
 | **Tổng ước tính** | | **~$0.57/giờ** |
 
-> **Ghi chú (tiếng Việt):** Chi phí thực tế có thể dao động nhẹ tùy vào lượng data transfer. Hãy chụp màn hình billing ngay sau 1 giờ rồi chạy `terraform destroy` để tránh phát sinh thêm chi phí. Instance CPU `r5.2xlarge` có chi phí tương đương GPU `g4dn.xlarge` (~$0.526/giờ) nhưng không cần xin quota đặc biệt — đây là điểm khác biệt quan trọng khi làm việc với tài khoản mới.
+> **Ghi chú (tiếng Việt):** Chi phí thực tế có thể dao động nhẹ tùy lượng data transfer. Hãy chụp billing ngay sau 1 giờ rồi chạy `terraform destroy` để tránh phát sinh thêm chi phí.
 
 ### 7.8: Tiêu chí nộp bài (Phương án CPU thay thế)
 
-Nếu sử dụng phương án CPU + LightGBM, nộp các mục sau (được chấm tương đương phương án GPU):
+Nếu sử dụng phương án CPU + LightGBM, nộp các mục sau:
 
-1. **Screenshot terminal** chạy `python3 benchmark.py` với toàn bộ output kết quả.
-2. **File `benchmark_result.json`** chứa metrics đầy đủ (training time, AUC, inference latency).
-3. **Screenshot AWS Billing** sau 1 giờ triển khai, thể hiện EC2 và NAT Gateway.
-4. **Mã nguồn** thư mục `terraform/` đã chỉnh sửa (với `r5.2xlarge`).
-5. **Báo cáo ngắn** (5–10 dòng): so sánh kết quả training time, AUC, inference speed; giải thích lý do phải dùng CPU thay GPU.
+1. **Screenshot terminal hoặc `curl`** thể hiện `/health`, `/metrics` hoặc `/predict` chạy thành công.
+2. **File `benchmark_result.json`** trong `/opt/ml-benchmark/artifacts/`.
+3. **Screenshot AWS Billing** sau 1 giờ triển khai, thể hiện EC2, NAT Gateway và ALB.
+4. **Mã nguồn** thư mục `terraform/` với chế độ `cpu`.
+5. **Báo cáo ngắn** (5–10 dòng): so sánh CPU với GPU dự kiến, nêu lý do phải dùng CPU thay GPU.
 
 ---
 
-> **Lưu ý cuối (tiếng Việt):** Dù chạy GPU hay CPU, **bước dọn dẹp (Phần 6 — `terraform destroy`) là bắt buộc** ngay sau khi nộp bài. Instance `r5.2xlarge` và NAT Gateway vẫn tính phí liên tục theo giờ dù không có tác vụ nào đang chạy.
+> **Lưu ý cuối (tiếng Việt):** Dù chạy GPU hay CPU, **bước dọn dẹp (Phần 6 — `terraform destroy`) là bắt buộc** ngay sau khi nộp bài. NAT Gateway, ALB và EC2 đều tiếp tục tính phí theo giờ nếu bạn quên xóa.

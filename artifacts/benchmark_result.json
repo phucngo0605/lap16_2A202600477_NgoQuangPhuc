@@ -1,0 +1,31 @@
+{
+  "dataset": {
+    "input_csv": "C:\\Users\\admin\\Desktop\\New folder (12)\\lap16\\2A202600477-NgoQuangPhuc-Day16-Track2\\data\\creditcard.csv",
+    "rows": 284807,
+    "feature_count": 30,
+    "target_column": "Class",
+    "positive_class_rate": 0.001727485630620034
+  },
+  "splits": {
+    "train_rows": 182276,
+    "validation_rows": 45569,
+    "test_rows": 56962
+  },
+  "training": {
+    "data_load_seconds": 4.636526599999343,
+    "train_seconds": 8.094118700002582,
+    "best_iteration": 5
+  },
+  "evaluation": {
+    "auc_roc": 0.8783014683082011,
+    "accuracy": 0.9951371089498262,
+    "f1_score": 0.3775280898876405,
+    "precision": 0.2420749279538905,
+    "recall": 0.8571428571428571
+  },
+  "inference": {
+    "single_row_latency_ms": 8.27897449999,
+    "throughput_rows_per_sec": 121456.94897690995,
+    "throughput_batch_size": 1000
+  }
+}

@@ -232,7 +232,7 @@ sudo apt-get update -y
 sudo apt-get install -y python3 python3-pip python3-venv
 
 python3 -m pip install --upgrade pip
-pip3 install lightgbm scikit-learn pandas numpy kaggle
+pip3 install lightgbm scikit-learn pandas numpy kagglehub
 
 # Tạo thư mục làm việc
 mkdir -p ~/ml-benchmark && cd ~/ml-benchmark
@@ -242,20 +242,24 @@ mkdir -p ~/ml-benchmark && cd ~/ml-benchmark
 
 Chúng ta sẽ dùng **Credit Card Fraud Detection** — bộ dữ liệu chuẩn cho benchmark ML với 284,807 giao dịch thực.
 
-**Lấy Kaggle API Key:**
-1. Đăng nhập [kaggle.com](https://www.kaggle.com) -> **Settings** -> **API** -> **Create New Token** -> tải về `kaggle.json`.
-2. Copy nội dung vào VM:
+**Lấy Kaggle API Token:**
+1. Đăng nhập [kaggle.com](https://www.kaggle.com) -> **Settings** -> **API** -> **Generate New Token**.
+2. Copy token hiển thị trong UI rồi export trực tiếp vào biến môi trường:
 
 ```bash
-mkdir -p ~/.kaggle
-# Tạo file credentials (thay YOUR_USERNAME và YOUR_KEY):
-cat > ~/.kaggle/kaggle.json << 'EOF'
-{"username": "YOUR_KAGGLE_USERNAME", "key": "YOUR_KAGGLE_API_KEY"}
-EOF
-chmod 600 ~/.kaggle/kaggle.json
+export KAGGLE_API_TOKEN="<DAN_KAGGLE_API_TOKEN_CUA_BAN>"
 
 # Tải dataset
-kaggle datasets download -d mlg-ulb/creditcardfraud --unzip -p ~/ml-benchmark/
+python3 - <<'PY'
+import os
+import kagglehub
+
+kagglehub.dataset_download(
+    "mlg-ulb/creditcardfraud",
+    output_dir=os.path.expanduser("~/ml-benchmark"),
+    force_download=True,
+)
+PY
 ```
 
 ### 7.6: Kết quả Benchmark trên `n2-standard-8`
